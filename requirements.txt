@@ -9,3 +9,4 @@ pillow
 onnxruntime
 python-multipart
 requests
+numpy
