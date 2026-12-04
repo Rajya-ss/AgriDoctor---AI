@@ -27,6 +27,7 @@ import json
 import os
 import sqlite3
 import time
+import threading
 import urllib.parse
 import urllib.request
 import uuid
@@ -192,13 +193,61 @@ def run_model(img: Image.Image, top_k: int = 3):
 # External data (Open-Meteo, NASA POWER) with a small in-memory cache
 # ----------------------------------------------------------------------------
 _cache = {}
+_fetch_lock = threading.Lock()
 
 
 class UpstreamError(Exception):
     pass
 
 
+
 def fetch_json(url: str, ttl: int = 600):
+    """Fetch JSON with caching, duplicate-request protection,
+    and fallback to previously cached weather data."""
+
+    now = time.time()
+
+    # Check existing cache
+    hit = _cache.get(url)
+
+    if hit and now - hit[0] < ttl:
+        return hit[1], hit[0]
+
+    # Prevent simultaneous duplicate requests
+    with _fetch_lock:
+
+        # Check cache again after acquiring the lock
+        now = time.time()
+        hit = _cache.get(url)
+
+        if hit and now - hit[0] < ttl:
+            return hit[1], hit[0]
+
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "AgriDoctorAI/1.0"}
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                data = json.loads(r.read().decode("utf-8"))
+
+            fetched_at = time.time()
+
+            # Save successful response
+            _cache[url] = (fetched_at, data)
+
+            return data, fetched_at
+
+        except Exception as e:
+
+            # Use previously successful data if available
+            if hit:
+                print("Weather API unavailable. Using cached data:", e)
+                return hit[1], hit[0]
+
+            raise UpstreamError(str(e))
+
     """Return (json, fetched_at_epoch). Raises UpstreamError on failure."""
     now = time.time()
     hit = _cache.get(url)
